@@ -1,12 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
-import { Alert, Badge, Button, Card, EmptyState, Field, Progress, Select, Spinner } from '@/components/ui';
+import { useState } from 'react';
+import Link from 'next/link';
+import { Alert, Badge, Button, Card, EmptyState, Progress, Select, Spinner } from '@/components/ui';
 import { ReviewList } from '@/components/upload/ReviewList';
 import { CreateBankButton } from '@/components/bank/BankSheets';
+import { ingestFile, type IngestProgress } from '@/lib/client-ingest';
+import { isAiReady, readAiConfig } from '@/lib/client-ai';
+import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import { formatBytes } from '@/lib/utils';
-import type { BatchBrief, BankBrief } from '@/types/ui';
+import type { BankBrief, BatchBrief } from '@/types/ui';
 import type { Question } from '@/types/domain';
 
 const MAX_FILES = 10;
@@ -14,58 +17,27 @@ const MAX_SIZE = 20 * 1024 * 1024;
 const ACCEPT_ATTR = '.jpg,.jpeg,.png,.webp,.docx,.pdf';
 const FILE_PATTERN = /\.(jpg|jpeg|png|webp|docx|pdf)$/i;
 
-type QueueStatus = 'waiting' | 'uploading' | 'parsing' | 'structuring' | 'done' | 'failed';
+type QueueStatus = 'waiting' | 'reading' | 'uploading' | 'extracting' | 'structuring' | 'saving' | 'done' | 'failed';
 
 interface QueueItem {
   key: string;
-  file?: File;
   fileName: string;
   size: number;
   status: QueueStatus;
   progress: number;
   message?: string;
-  batchId?: string;
 }
 
 const STATUS_TEXT: Record<QueueStatus, string> = {
   waiting: '排队中',
-  uploading: '上传中',
-  parsing: '识别文字',
-  structuring: '抽取题目',
+  reading: '读取文件',
+  uploading: '上传留档',
+  extracting: '提取正文',
+  structuring: 'AI 拆题',
+  saving: '写入待校对',
   done: '已完成',
   failed: '失败',
 };
-
-function uploadFile(file: File, bankId: string, onProgress: (percent: number) => void): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/upload');
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
-    };
-    xhr.onerror = () => reject(new Error('网络中断，上传失败'));
-    xhr.onload = () => {
-      let json: { results?: Array<{ ok: boolean; batchId?: string; reason?: string }>; error?: string } = {};
-      try {
-        json = JSON.parse(xhr.responseText);
-      } catch {
-        reject(new Error(`上传失败（HTTP ${xhr.status}）`));
-        return;
-      }
-      const first = json.results?.[0];
-      if (xhr.status >= 200 && xhr.status < 300 && first?.ok && first.batchId) {
-        resolve(first.batchId);
-        return;
-      }
-      reject(new Error(first?.reason ?? json.error ?? `上传失败（HTTP ${xhr.status}）`));
-    };
-
-    const formData = new FormData();
-    formData.append('bankId', bankId);
-    formData.append('files', file);
-    xhr.send(formData);
-  });
-}
 
 export function UploadClient({
   banks,
@@ -78,337 +50,239 @@ export function UploadClient({
   drafts: Question[];
   defaultBankId: string | null;
 }) {
-  const router = useRouter();
   const [tab, setTab] = useState<'upload' | 'review'>(drafts.length > 0 ? 'review' : 'upload');
   const [bankId, setBankId] = useState(defaultBankId ?? banks[0]?.id ?? '');
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [localDrafts, setLocalDrafts] = useState<Question[]>(drafts);
+  const [localBatches, setLocalBatches] = useState<BatchBrief[]>(batches);
+  const [aiReady] = useState(() => isAiReady(readAiConfig()));
+  const [running, setRunning] = useState(false);
 
-  const inputRef = useRef<HTMLInputElement>(null);
-  const queueRef = useRef<QueueItem[]>([]);
-  const runningRef = useRef(false);
+  function patch(key: string, next: Partial<QueueItem>) {
+    setQueue((prev) => prev.map((item) => (item.key === key ? { ...item, ...next } : item)));
+  }
 
-  const commit = useCallback((updater: (prev: QueueItem[]) => QueueItem[]) => {
-    queueRef.current = updater(queueRef.current);
-    setQueue(queueRef.current);
-  }, []);
+  async function refreshDrafts() {
+    const supabase = createSupabaseBrowserClient();
+    const [{ data: draftData }, { data: batchData }] = await Promise.all([
+      supabase.from('questions').select('*').eq('status', 'draft').order('created_at', { ascending: true }).limit(300),
+      supabase
+        .from('upload_batches')
+        .select('id, bank_id, file_name, status, progress, error_message, question_count')
+        .order('created_at', { ascending: false })
+        .limit(30),
+    ]);
 
-  const patchItem = useCallback(
-    (key: string, patch: Partial<QueueItem>) => {
-      commit((prev) => prev.map((item) => (item.key === key ? { ...item, ...patch } : item)));
-    },
-    [commit]
-  );
+    setLocalDrafts((draftData ?? []) as Question[]);
+    setLocalBatches(
+      ((batchData ?? []) as Array<{
+        id: string;
+        bank_id: string;
+        file_name: string;
+        status: string;
+        progress: number;
+        error_message: string | null;
+        question_count: number;
+      }>).map((batch) => ({
+        id: batch.id,
+        bankId: batch.bank_id,
+        fileName: batch.file_name,
+        status: batch.status,
+        progress: batch.progress,
+        errorMessage: batch.error_message,
+        questionCount: batch.question_count,
+      }))
+    );
+  }
 
-  const pollBatch = useCallback(
-    async (batchId: string, key: string) => {
-      try {
-        const response = await fetch(`/api/batch/${batchId}`, { cache: 'no-store' });
-        if (!response.ok) return;
-        const json = (await response.json()) as { batch?: { status: string; progress: number } };
-        if (!json.batch) return;
-        if (json.batch.status === 'extracting') {
-          patchItem(key, { status: 'parsing', progress: Math.max(15, json.batch.progress) });
-        }
-        if (json.batch.status === 'structuring') {
-          patchItem(key, { status: 'structuring', progress: Math.max(70, json.batch.progress) });
-        }
-      } catch {
-        // 轮询失败不打断主流程
-      }
-    },
-    [patchItem]
-  );
-
-  const runPipeline = useCallback(
-    async (batchId: string, key: string) => {
-      const timer = window.setInterval(() => {
-        void pollBatch(batchId, key);
-      }, 1500);
-
-      try {
-        const parseResponse = await fetch('/api/parse', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ batchId }),
-        });
-        if (!parseResponse.ok) {
-          const json = (await parseResponse.json().catch(() => ({}))) as { error?: string };
-          throw new Error(json.error ?? '识别文字失败');
-        }
-
-        patchItem(key, { status: 'structuring', progress: 70 });
-
-        const structureResponse = await fetch('/api/structure', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ batchId }),
-        });
-        if (!structureResponse.ok) {
-          const json = (await structureResponse.json().catch(() => ({}))) as { error?: string };
-          throw new Error(json.error ?? '抽取题目失败');
-        }
-
-        patchItem(key, { status: 'done', progress: 100, message: undefined });
-        router.refresh();
-      } catch (unknownError) {
-        const message = unknownError instanceof Error ? unknownError.message : '处理失败';
-        patchItem(key, { status: 'failed', message });
-      } finally {
-        window.clearInterval(timer);
-      }
-    },
-    [patchItem, pollBatch, router]
-  );
-
-  const processQueue = useCallback(async () => {
-    if (runningRef.current) return;
-    runningRef.current = true;
-
-    try {
-      for (;;) {
-        const next = queueRef.current.find((item) => item.status === 'waiting');
-        if (!next) break;
-
-        if (next.batchId) {
-          patchItem(next.key, { status: 'parsing', progress: 15, message: undefined });
-          await runPipeline(next.batchId, next.key);
-          continue;
-        }
-
-        patchItem(next.key, { status: 'uploading', progress: 0, message: undefined });
-
-        try {
-          if (!next.file) throw new Error('文件已失效，请重新选择');
-          const uploadedBatchId = await uploadFile(next.file, bankId, (percent) =>
-            patchItem(next.key, { progress: percent })
-          );
-          patchItem(next.key, { status: 'parsing', progress: 15, batchId: uploadedBatchId });
-          await runPipeline(uploadedBatchId, next.key);
-        } catch (unknownError) {
-          const message = unknownError instanceof Error ? unknownError.message : '上传失败';
-          patchItem(next.key, { status: 'failed', message });
-        }
-      }
-    } finally {
-      runningRef.current = false;
-    }
-  }, [bankId, patchItem, runPipeline]);
-
-  const pendingCount = queue.filter((item) => item.status === 'waiting').length;
-  const busyCount = queue.filter(
-    (item) => item.status === 'uploading' || item.status === 'parsing' || item.status === 'structuring'
-  ).length;
-
-  useEffect(() => {
-    if (pendingCount > 0) void processQueue();
-  }, [pendingCount, processQueue]);
-
-  function addFiles(files: FileList | null) {
+  async function handleFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
     setError(null);
 
-    const existing = queueRef.current.filter((item) => item.status !== 'failed').length;
     const incoming = Array.from(files);
-
-    if (existing + incoming.length > MAX_FILES) {
-      setError(`一次最多上传 ${MAX_FILES} 个文件，当前队列已有 ${existing} 个`);
+    if (incoming.length > MAX_FILES) {
+      setError(`一次最多 ${MAX_FILES} 个文件，已忽略多余的`);
+    }
+    if (!bankId) {
+      setError('先选一个题库');
       return;
     }
 
-    const accepted: QueueItem[] = [];
-    const rejected: string[] = [];
+    const accepted: File[] = [];
+    const rejected: QueueItem[] = [];
 
-    incoming.forEach((file) => {
+    incoming.slice(0, MAX_FILES).forEach((file, index) => {
+      const key = `${Date.now()}-${index}-${file.name}`;
       if (!FILE_PATTERN.test(file.name)) {
-        rejected.push(`${file.name}：格式不支持`);
+        rejected.push({ key, fileName: file.name, size: file.size, status: 'failed', progress: 0, message: '不支持的格式（只收 jpg/png/webp/docx/pdf）' });
         return;
       }
       if (file.size > MAX_SIZE) {
-        rejected.push(`${file.name}：${formatBytes(file.size)}，超过 20MB`);
+        rejected.push({ key, fileName: file.name, size: file.size, status: 'failed', progress: 0, message: `单个文件不能超过 ${formatBytes(MAX_SIZE)}` });
         return;
       }
-      if (file.size === 0) {
-        rejected.push(`${file.name}：文件是空的`);
-        return;
-      }
-      accepted.push({
-        key: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 8)}`,
-        file,
-        fileName: file.name,
-        size: file.size,
-        status: 'waiting',
-        progress: 0,
-      });
+      accepted.push(file);
     });
 
-    if (rejected.length > 0) setError(rejected.join('；'));
+    const items: QueueItem[] = accepted.map((file, index) => ({
+      key: `${Date.now()}-${index}-${file.name}-ok`,
+      fileName: file.name,
+      size: file.size,
+      status: 'waiting',
+      progress: 0,
+    }));
+
+    setQueue((prev) => [...prev, ...rejected, ...items]);
     if (accepted.length === 0) return;
 
-    commit((prev) => [...prev, ...accepted]);
+    if (!isAiReady(readAiConfig())) {
+      setError('还没配置 AI Key，识别会立刻失败：去「我的 → AI 识别设置」填一次（只存这台设备）');
+    }
+
+    setRunning(true);
+    for (let index = 0; index < accepted.length; index += 1) {
+      const file = accepted[index];
+      const item = items[index];
+      try {
+        const result = await ingestFile(file, bankId, (state: IngestProgress) => {
+          patch(item.key, { status: state.stage === 'done' ? 'done' : state.stage, progress: state.progress, message: state.note });
+        });
+        patch(item.key, {
+          status: 'done',
+          progress: 100,
+          message:
+            result.inserted > 0
+              ? `识别出 ${result.inserted} 道题${result.skipped > 0 ? `，跳过 ${result.skipped} 条残缺` : ''}`
+              : result.note ?? '没有识别到题目',
+        });
+      } catch (e) {
+        patch(item.key, { status: 'failed', progress: 100, message: e instanceof Error ? e.message : '识别失败' });
+      }
+    }
+    setRunning(false);
+    await refreshDrafts();
+    setTab('review');
   }
 
-  const reviewCount = drafts.length;
+  const doneCount = queue.filter((item) => item.status === 'done').length;
 
   return (
     <div className="space-y-4">
-      <header>
-        <h1 className="text-[22px] font-semibold text-slate-900">上传资料</h1>
-        <p className="mt-1 text-sm text-slate-500">截图 / 拍照 / Word / PDF，自动识别题目，校对后入库</p>
+      <header className="flex items-start justify-between gap-3">
+        <div>
+          <h1 className="text-[22px] font-semibold text-slate-900">上传资料</h1>
+          <p className="mt-1 text-sm text-slate-500">截图 / Word / PDF → AI 拆成题目 → 校对后入库</p>
+        </div>
       </header>
 
-      <div className="flex rounded-xl bg-slate-100 p-1">
-        {(
-          [
-            { value: 'upload', label: `上传资料${busyCount > 0 ? ` · ${busyCount}` : ''}` },
-            { value: 'review', label: `待校对${reviewCount > 0 ? ` · ${reviewCount}` : ''}` },
-          ] as const
-        ).map((item) => (
-          <button
-            key={item.value}
-            type="button"
-            onClick={() => setTab(item.value)}
-            className={
-              tab === item.value
-                ? 'min-h-touch flex-1 rounded-lg bg-white text-sm font-medium text-slate-900 shadow-sm'
-                : 'min-h-touch flex-1 rounded-lg text-sm text-slate-500'
-            }
-          >
-            {item.label}
-          </button>
-        ))}
+      <div className="flex gap-1.5">
+        <Button variant={tab === 'upload' ? 'primary' : 'secondary'} onClick={() => setTab('upload')}>
+          上传
+        </Button>
+        <Button variant={tab === 'review' ? 'primary' : 'secondary'} onClick={() => setTab('review')}>
+          待校对（{localDrafts.length}）
+        </Button>
       </div>
 
+      {!aiReady ? (
+        <Alert tone="info">
+          还没有配置 AI Key。文字/图片识别需要调用你本人的火山方舟 Key，Key 只保存在当前设备。
+          <Link href="/settings" className="ml-1 underline">
+            去设置
+          </Link>
+        </Alert>
+      ) : null}
+
+      {error ? <Alert tone="error">{error}</Alert> : null}
+
       {tab === 'upload' ? (
-        banks.length === 0 ? (
-          <Card>
-            <EmptyState
-              icon="📚"
-              title="先建一个题库"
-              description="上传的资料要归到一个科目下，比如「审计学」。"
-              action={<CreateBankButton label="创建题库" />}
-            />
-          </Card>
-        ) : (
-          <Card className="space-y-4 p-4">
-            <Field label="上传到哪个题库">
-              <Select value={bankId} onChange={(event) => setBankId(event.target.value)}>
-                {banks.map((bank) => (
-                  <option key={bank.id} value={bank.id}>
-                    {bank.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-
-            <div
-              onDragOver={(event) => {
-                event.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={(event) => {
-                event.preventDefault();
-                setDragging(false);
-                addFiles(event.dataTransfer.files);
-              }}
-              onClick={() => inputRef.current?.click()}
-              className={
-                dragging
-                  ? 'flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-blue-400 bg-blue-50/60 px-4 py-9 text-center'
-                  : 'flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50/60 px-4 py-9 text-center'
-              }
-            >
-              <div className="text-3xl">📄</div>
-              <div className="mt-2 text-sm font-medium text-slate-800">点这里选择文件，或直接拖进来</div>
-              <div className="mt-1 text-xs text-slate-500">
-                支持 jpg / png / webp / docx / pdf，单个 ≤ 20MB，一次最多 {MAX_FILES} 个
+        <div className="space-y-4">
+          {banks.length === 0 ? (
+            <Card>
+              <EmptyState icon="📚" title="先建一个题库" description="识别出的题目需要挂到某个题库下。" action={<CreateBankButton label="新建题库" />} />
+            </Card>
+          ) : (
+            <Card className="space-y-3 p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm text-slate-600">识别到</span>
+                <Select value={bankId} onChange={(event) => setBankId(event.target.value)} className="max-w-[220px]">
+                  {banks.map((bank) => (
+                    <option key={bank.id} value={bank.id}>
+                      {bank.name}
+                    </option>
+                  ))}
+                </Select>
               </div>
-              <input
-                ref={inputRef}
-                type="file"
-                multiple
-                accept={ACCEPT_ATTR}
-                className="hidden"
-                onChange={(event) => {
-                  addFiles(event.target.files);
-                  event.target.value = '';
+
+              <label
+                onDragOver={(event) => {
+                  event.preventDefault();
+                  setDragging(true);
                 }}
-              />
-            </div>
+                onDragLeave={() => setDragging(false)}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setDragging(false);
+                  void handleFiles(event.dataTransfer.files);
+                }}
+                className={`flex min-h-[140px] cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed p-6 text-center transition-colors ${
+                  dragging ? 'border-blue-400 bg-blue-50' : 'border-slate-300 bg-white'
+                }`}
+              >
+                <input
+                  type="file"
+                  accept={ACCEPT_ATTR}
+                  multiple
+                  className="hidden"
+                  onChange={(event) => void handleFiles(event.target.files)}
+                />
+                <span className="text-2xl">📎</span>
+                <span className="text-sm font-medium text-slate-800">点这里选文件，或把文件拖进来</span>
+                <span className="text-xs text-slate-500">
+                  jpg / png / webp / docx / pdf，单个 ≤ 20MB，一次 ≤ 10 个
+                </span>
+              </label>
 
-            {error ? <Alert tone="error">{error}</Alert> : null}
+              <p className="text-xs leading-relaxed text-slate-500">
+                提示：扫描版 PDF 没有文字层，请直接截图上传；带文字层的 PDF 与 Word 会先提取文字，更省额度。
+              </p>
+            </Card>
+          )}
 
-            {queue.length > 0 ? (
-              <div className="space-y-2">
-                {queue.map((item) => (
-                  <div key={item.key} className="rounded-xl border border-slate-200 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-medium text-slate-800">{item.fileName}</div>
-                        <div className="break-words text-xs text-slate-500">
-                          {formatBytes(item.size)}
-                          {item.message ? ` · ${item.message}` : ''}
-                        </div>
-                      </div>
-                      <div className="shrink-0">
-                        {item.status === 'done' ? (
-                          <Badge tone="green">完成</Badge>
-                        ) : item.status === 'failed' ? (
-                          <Badge tone="rose">失败</Badge>
-                        ) : (
-                          <span className="flex items-center gap-1.5 text-xs text-slate-500">
-                            {item.status !== 'waiting' ? <Spinner className="h-3 w-3" /> : null}
-                            {STATUS_TEXT[item.status]}
-                          </span>
-                        )}
+          {queue.length > 0 ? (
+            <section className="space-y-2">
+              <div className="flex items-center justify-between text-sm text-slate-600">
+                <span>识别队列</span>
+                <span className="text-xs text-slate-500">
+                  完成 {doneCount} / {queue.length}
+                  {running ? ' · 处理中…' : ''}
+                </span>
+              </div>
+              {queue.map((item) => (
+                <Card key={item.key} className="p-3.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium text-slate-900">{item.fileName}</div>
+                      <div className="mt-0.5 text-xs text-slate-500">
+                        {formatBytes(item.size)} · {item.message ?? STATUS_TEXT[item.status]}
                       </div>
                     </div>
-
-                    {item.status !== 'waiting' && item.status !== 'done' && item.status !== 'failed' ? (
-                      <Progress value={item.progress} className="mt-2" />
-                    ) : null}
-
-                    {item.status === 'failed' ? (
-                      <div className="mt-2 flex gap-2">
-                        {item.batchId ? (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => {
-                              patchItem(item.key, { status: 'waiting', progress: 0, message: undefined });
-                              void processQueue();
-                            }}
-                          >
-                            重试解析
-                          </Button>
-                        ) : null}
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() =>
-                            commit((prev) => prev.filter((queueItem) => queueItem.key !== item.key))
-                          }
-                        >
-                          移除
-                        </Button>
-                      </div>
-                    ) : null}
+                    <Badge tone={item.status === 'failed' ? 'rose' : item.status === 'done' ? 'green' : 'blue'}>
+                      {STATUS_TEXT[item.status]}
+                    </Badge>
                   </div>
-                ))}
-              </div>
-            ) : null}
-
-            {queue.some((item) => item.status === 'done') ? (
-              <Button full onClick={() => setTab('review')}>
-                去校对（{queue.filter((item) => item.status === 'done').length} 个文件已完成）
-              </Button>
-            ) : null}
-          </Card>
-        )
+                  <div className="mt-2">
+                    <Progress value={Math.min(100, item.progress)} />
+                  </div>
+                </Card>
+              ))}
+            </section>
+          ) : null}
+        </div>
       ) : (
-        <ReviewList drafts={drafts} batches={batches} onFinish={() => setTab('review')} />
+        <ReviewList drafts={localDrafts} batches={localBatches} onFinish={() => void refreshDrafts()} />
       )}
     </div>
   );

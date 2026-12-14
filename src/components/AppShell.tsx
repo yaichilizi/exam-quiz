@@ -21,7 +21,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   // 答题页沉浸模式：不放底部 Tab，避免误触
-  const immersive = /^\/practice\/[0-9a-fA-F-]{8,}/.test(pathname);
+  const immersive = pathname.startsWith('/practice/run');
 
   const isActive = (href: string) => (href === '/' ? pathname === '/' : pathname.startsWith(href));
 

@@ -7,6 +7,7 @@ import { CreateBankButton, EditBankButton } from '@/components/bank/BankSheets';
 import { ManualQuestionButton } from '@/components/bank/ManualQuestionSheet';
 import { QuestionEditor } from '@/components/upload/ReviewList';
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, Select } from '@/components/ui';
+import { exportQuestions } from '@/lib/client-export';
 import { DIFFICULTY_LABEL, QUESTION_TYPE_LABEL, QUESTION_TYPE_SHORT } from '@/lib/utils';
 import type { Bank, Question, QuestionType } from '@/types/domain';
 
@@ -216,13 +217,24 @@ export function BankClient({
             </div>
             <div className="flex gap-1.5">
               {(['json', 'csv', 'xlsx'] as const).map((format) => (
-                <a
+                <button
                   key={format}
-                  href={`/api/export?${exportBase.toString()}${exportBase.toString() ? '&' : ''}format=${format}`}
+                  type="button"
+                  onClick={async () => {
+                    setError(null);
+                    try {
+                      await exportQuestions(
+                        { bankId, chapter, type, difficulty, q: keyword },
+                        format
+                      );
+                    } catch (e) {
+                      setError(e instanceof Error ? e.message : '导出失败');
+                    }
+                  }}
                   className="flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-600 hover:bg-slate-50"
                 >
                   导出 {format.toUpperCase()}
-                </a>
+                </button>
               ))}
             </div>
           </div>

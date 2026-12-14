@@ -1,8 +1,7 @@
-'use server';
+'use client';
 
-import { redirect } from 'next/navigation';
 import { z } from 'zod';
-import { createSupabaseServerClient } from '@/lib/supabase/server';
+import { createSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { FormState } from '@/actions/types';
 
 const credentialsSchema = z.object({
@@ -26,6 +25,16 @@ function safeNext(raw: FormDataEntryValue | null): string {
   return value;
 }
 
+function go(path: string) {
+  if (typeof window === 'undefined') return;
+  const base = process.env.NEXT_PUBLIC_BASE_PATH || '';
+  if (path.startsWith('/')) {
+    window.location.assign(`${base}${path}`);
+  } else {
+    window.location.assign(path);
+  }
+}
+
 export async function signInAction(_prev: FormState, formData: FormData): Promise<FormState> {
   const parsed = credentialsSchema.safeParse({
     email: formData.get('email'),
@@ -35,7 +44,7 @@ export async function signInAction(_prev: FormState, formData: FormData): Promis
     return { error: parsed.error.issues[0]?.message ?? '请检查输入' };
   }
 
-  const supabase = createSupabaseServerClient();
+  const supabase = createSupabaseBrowserClient();
   const { error } = await supabase.auth.signInWithPassword({
     email: parsed.data.email,
     password: parsed.data.password,
@@ -43,7 +52,8 @@ export async function signInAction(_prev: FormState, formData: FormData): Promis
 
   if (error) return { error: translateError(error.message) };
 
-  redirect(safeNext(formData.get('next')));
+  go(safeNext(formData.get('next')));
+  return { message: '登录成功' };
 }
 
 export async function signUpAction(_prev: FormState, formData: FormData): Promise<FormState> {
@@ -55,7 +65,7 @@ export async function signUpAction(_prev: FormState, formData: FormData): Promis
     return { error: parsed.error.issues[0]?.message ?? '请检查输入' };
   }
 
-  const supabase = createSupabaseServerClient();
+  const supabase = createSupabaseBrowserClient();
   const { data, error } = await supabase.auth.signUp({
     email: parsed.data.email,
     password: parsed.data.password,
@@ -68,16 +78,20 @@ export async function signUpAction(_prev: FormState, formData: FormData): Promis
     return { message: '注册成功，请到邮箱点击验证链接后再回来登录' };
   }
 
-  redirect(safeNext(formData.get('next')));
+  go(safeNext(formData.get('next')));
+  return { message: '注册成功' };
 }
 
 export async function resetPasswordAction(_prev: FormState, formData: FormData): Promise<FormState> {
   const email = String(formData.get('email') ?? '').trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { error: '邮箱格式不正确' };
 
-  const supabase = createSupabaseServerClient();
+  const supabase = createSupabaseBrowserClient();
+  const base = process.env.NEXT_PUBLIC_BASE_PATH || '';
+  const origin = typeof window === 'undefined' ? '' : `${window.location.origin}${base}`;
+
   const { error } = await supabase.auth.resetPasswordForEmail(email, {
-    redirectTo: `${process.env.APP_URL ?? 'http://localhost:3000'}/auth/callback?next=/settings`,
+    redirectTo: origin ? `${origin}/login/` : undefined,
   });
 
   if (error) return { error: translateError(error.message) };
@@ -85,7 +99,10 @@ export async function resetPasswordAction(_prev: FormState, formData: FormData):
 }
 
 export async function signOutAction(): Promise<void> {
-  const supabase = createSupabaseServerClient();
-  await supabase.auth.signOut();
-  redirect('/login');
+  try {
+    const supabase = createSupabaseBrowserClient();
+    await supabase.auth.signOut();
+  } finally {
+    go('/login');
+  }
 }

@@ -1,8 +1,5 @@
-'use server';
-
-import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { requireUser } from '@/lib/auth';
+import { requireUserClient as requireUser } from '@/lib/client-auth';
 import type { ActionResult } from '@/actions/types';
 
 const profileSchema = z.object({
@@ -39,9 +36,6 @@ export async function updateProfile(input: unknown): Promise<ActionResult> {
     );
 
   if (error) return { ok: false, error: error.message };
-
-  revalidatePath('/settings');
-  revalidatePath('/practice');
   return { ok: true };
 }
 

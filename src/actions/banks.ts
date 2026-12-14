@@ -1,7 +1,4 @@
-'use server';
-
-import { revalidatePath } from 'next/cache';
-import { requireUser } from '@/lib/auth';
+import { requireUserClient as requireUser } from '@/lib/client-auth';
 import { bankSchema } from '@/lib/validation';
 import type { ActionResult, CreateBankResult } from '@/actions/types';
 
@@ -31,11 +28,7 @@ export async function createBank(input: {
     .single();
 
   if (error) return { ok: false, error: error.message };
-
-  revalidatePath('/');
-  revalidatePath('/bank');
-  revalidatePath('/practice');
-  return { ok: true, id: (data as { id: string }).id };
+return { ok: true, id: (data as { id: string }).id };
 }
 
 export async function updateBank(input: {
@@ -63,9 +56,6 @@ export async function updateBank(input: {
     .eq('id', input.id);
 
   if (error) return { ok: false, error: error.message };
-
-  revalidatePath('/');
-  revalidatePath('/bank');
   return { ok: true };
 }
 
@@ -74,10 +64,5 @@ export async function deleteBank(id: string): Promise<ActionResult> {
 
   const { error } = await supabase.from('banks').delete().eq('id', id);
   if (error) return { ok: false, error: error.message };
-
-  revalidatePath('/');
-  revalidatePath('/bank');
-  revalidatePath('/practice');
-  revalidatePath('/mistakes');
   return { ok: true };
 }

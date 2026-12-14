@@ -1,15 +1,10 @@
-'use server';
-
-import { revalidatePath } from 'next/cache';
-import { requireUser } from '@/lib/auth';
+import { requireUserClient as requireUser } from '@/lib/client-auth';
 import type { ActionResult } from '@/actions/types';
 
 export async function removeMistake(id: string): Promise<ActionResult> {
   const { supabase } = await requireUser();
   const { error } = await supabase.from('mistakes').update({ removed_at: new Date().toISOString() }).eq('id', id);
   if (error) return { ok: false, error: error.message };
-  revalidatePath('/mistakes');
-  revalidatePath('/');
   return { ok: true };
 }
 
@@ -17,8 +12,6 @@ export async function restoreMistake(id: string): Promise<ActionResult> {
   const { supabase } = await requireUser();
   const { error } = await supabase.from('mistakes').update({ removed_at: null }).eq('id', id);
   if (error) return { ok: false, error: error.message };
-  revalidatePath('/mistakes');
-  revalidatePath('/');
   return { ok: true };
 }
 
@@ -26,8 +19,7 @@ export async function toggleMastered(id: string, mastered: boolean): Promise<Act
   const { supabase } = await requireUser();
   const { error } = await supabase.from('mistakes').update({ mastered }).eq('id', id);
   if (error) return { ok: false, error: error.message };
-  revalidatePath('/mistakes');
-  return { ok: true };
+return { ok: true };
 }
 
 export async function toggleFavorite(questionId: string, next: boolean): Promise<ActionResult> {

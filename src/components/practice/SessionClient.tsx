@@ -189,16 +189,26 @@ export function SessionClient({
     await toggleFlag(sessionId, current.questionId, current.position, next);
   }
 
+  const confirmArmedRef = useRef(false);
+
   const doSubmit = useCallback(
     async (skipConfirm: boolean) => {
       if (submitting) return;
       if (!skipConfirm) {
-        const unanswered = totalCount - answeredCount;
-        const message =
-          unanswered > 0
-            ? `还有 ${unanswered} 题没作答，交卷后未答的题会记为错。确定交卷？`
-            : '确定交卷？交卷后不能再修改答案。';
-        if (!window.confirm(message)) return;
+        if (!confirmArmedRef.current) {
+          const unanswered = totalCount - answeredCount;
+          setError(
+            unanswered > 0
+              ? `还有 ${unanswered} 题没作答，未答会记为错。确认交卷请再点一次「交卷」。`
+              : '确认交卷请再点一次「交卷」。'
+          );
+          confirmArmedRef.current = true;
+          window.setTimeout(() => {
+            confirmArmedRef.current = false;
+          }, 5000);
+          return;
+        }
+        confirmArmedRef.current = false;
       }
 
       setSubmitting(true);
@@ -209,7 +219,7 @@ export function SessionClient({
         setSubmitting(false);
         return;
       }
-      router.push(`/practice/${sessionId}/result`);
+      router.push(`/practice/run/result/?id=${sessionId}`);
     },
     [answeredCount, router, sessionId, submitting, totalCount]
   );

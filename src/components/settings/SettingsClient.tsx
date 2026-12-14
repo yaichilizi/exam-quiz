@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation';
 import { updatePassword, updateProfile } from '@/actions/profile';
 import { signOutAction } from '@/actions/auth';
 import { Alert, Button, Card, Field, Input, Segmented, Spinner } from '@/components/ui';
+import { DEFAULT_AI_CONFIG, readAiConfig, saveAiConfig } from '@/lib/client-ai';
+import { exportQuestions } from '@/lib/client-export';
 import { cn } from '@/lib/utils';
 import type { Profile, ProfilePrefs } from '@/types/domain';
 
@@ -26,6 +28,7 @@ export function SettingsClient({
 
   const [password, setPassword] = useState('');
   const [savingPassword, setSavingPassword] = useState(false);
+  const [ai, setAi] = useState(() => readAiConfig());
 
   async function saveName() {
     setSavingName(true);
@@ -190,20 +193,92 @@ export function SettingsClient({
       </Card>
 
       <Card className="space-y-3 p-4">
+        <h2 className="text-base font-semibold text-slate-900">AI 识别设置</h2>
+        <p className="text-xs leading-relaxed text-slate-500">
+          Key 只保存在这台设备的浏览器里，不会上传服务器、也不会进代码仓库。换设备登录后需要再填一次。
+        </p>
+        <Field label="API Key（火山方舟）" hint="形如 xxxxxxxx-xxxx-…">
+          <Input
+            type="password"
+            value={ai.apiKey}
+            onChange={(event) => setAi({ ...ai, apiKey: event.target.value.trim() })}
+            placeholder="填入你自己的 Key"
+            autoComplete="off"
+          />
+        </Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="视觉模型 ID" hint="识别图片/截图用">
+            <Input
+              value={ai.visionModel}
+              onChange={(event) => setAi({ ...ai, visionModel: event.target.value.trim() })}
+              placeholder="例如 doubao-vision 接入点 ID"
+            />
+          </Field>
+          <Field label="文本模型 ID" hint="拆 Word / PDF 用">
+            <Input
+              value={ai.textModel}
+              onChange={(event) => setAi({ ...ai, textModel: event.target.value.trim() })}
+              placeholder="例如 doubao-pro 接入点 ID"
+            />
+          </Field>
+        </div>
+        <Field label="接口地址" hint="默认北京区，一般不用改">
+          <Input value={ai.baseUrl} onChange={(event) => setAi({ ...ai, baseUrl: event.target.value.trim() })} />
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="secondary"
+            onClick={() => {
+              saveAiConfig(ai);
+              setMessage('AI 设置已保存到本机');
+              setError(null);
+            }}
+          >
+            保存到本机
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              const cleared = { ...DEFAULT_AI_CONFIG };
+              setAi(cleared);
+              saveAiConfig(cleared);
+              setMessage('已清除本机的 Key');
+            }}
+          >
+            清除 Key
+          </Button>
+        </div>
+      </Card>
+
+      <Card className="space-y-3 p-4">
         <h2 className="text-base font-semibold text-slate-900">数据</h2>
         <div className="flex flex-wrap gap-2">
-          <a
-            href="/api/export?all=1&format=json"
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await exportQuestions({ all: true }, 'json');
+              } catch (e) {
+                setError(e instanceof Error ? e.message : '导出失败');
+              }
+            }}
             className="flex min-h-touch items-center rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700"
           >
             导出全部题库 JSON
-          </a>
-          <a
-            href="/api/export?all=1&format=xlsx"
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await exportQuestions({ all: true }, 'xlsx');
+              } catch (e) {
+                setError(e instanceof Error ? e.message : '导出失败');
+              }
+            }}
             className="flex min-h-touch items-center rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700"
           >
             导出全部题库 Excel
-          </a>
+          </button>
         </div>
         <p className="text-xs leading-relaxed text-slate-500">
           导出的文件包含题干、选项、答案、解析、章节、知识点等字段，可以随时搬到别的工具里。

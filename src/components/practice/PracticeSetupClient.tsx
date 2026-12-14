@@ -117,7 +117,7 @@ export function PracticeSetupClient({
       setError(result.error);
       return;
     }
-    router.push(`/practice/${result.sessionId}`);
+    router.push(`/practice/run/?id=${result.sessionId}`);
   }
 
   if (banks.length === 0) {

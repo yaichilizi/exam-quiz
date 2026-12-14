@@ -1,7 +1,5 @@
-'use server';
-
-import { revalidatePath } from 'next/cache';
-import { requireUser, type ServerSupabase } from '@/lib/auth';
+import { requireUserClient as requireUser } from '@/lib/client-auth';
+import type { SupabaseClient as ServerSupabase } from '@supabase/supabase-js';
 import { gradeQuestion } from '@/lib/grading';
 import { practiceConfigSchema, saveAnswerSchema } from '@/lib/validation';
 import type { ActionResult, CreateSessionResult, SaveAnswerResult } from '@/actions/types';
@@ -147,9 +145,6 @@ export async function createSession(input: unknown): Promise<CreateSessionResult
   );
 
   if (insertError) return { ok: false, error: insertError.message };
-
-  revalidatePath('/');
-  revalidatePath('/practice');
   return { ok: true, sessionId };
 }
 
@@ -377,11 +372,6 @@ export async function submitSession(sessionId: string): Promise<ActionResult> {
     .eq('id', sessionId);
 
   if (error) return { ok: false, error: error.message };
-
-  revalidatePath('/');
-  revalidatePath('/mistakes');
-  revalidatePath(`/practice/${sessionId}`);
-  revalidatePath(`/practice/${sessionId}/result`);
   return { ok: true };
 }
 
@@ -442,7 +432,5 @@ export async function selfAssess(
     .from('practice_sessions')
     .update({ score, max_score: maxScore, correct_count: correctCount, wrong_count: wrongCount })
     .eq('id', sessionId);
-
-  revalidatePath(`/practice/${sessionId}/result`);
-  return { ok: true };
+return { ok: true };
 }

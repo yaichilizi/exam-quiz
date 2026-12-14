@@ -1,45 +1,96 @@
+'use client';
+
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ensureProfile, requireUser } from '@/lib/auth';
 import { CreateBankButton } from '@/components/bank/BankSheets';
-import { Badge, Card, EmptyState } from '@/components/ui';
+import { Badge, Card, EmptyState, Spinner } from '@/components/ui';
 import { formatDateTime, formatDuration } from '@/lib/utils';
-import type { Bank, PracticeSession } from '@/types/domain';
+import { ensureProfile, getBrowserUser } from '@/lib/client-auth';
+import type { Bank, PracticeSession, Profile } from '@/types/domain';
 
-export const dynamic = 'force-dynamic';
+interface HomeData {
+  profile: Profile;
+  banks: Bank[];
+  counts: Record<string, number>;
+  active: PracticeSession | null;
+  recent: PracticeSession[];
+  mistakes: number;
+}
 
-export default async function HomePage() {
-  const { supabase, user } = await requireUser();
-  const profile = await ensureProfile(supabase, user.id, user.email);
+export default function HomePage() {
+  const [data, setData] = useState<HomeData | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const [{ data: bankData }, { data: publishedRows }, { data: sessionData }, { count: mistakeCount }] =
-    await Promise.all([
-      supabase.from('banks').select('*').order('created_at', { ascending: true }),
-      supabase.from('questions').select('bank_id').eq('status', 'published'),
-      supabase
-        .from('practice_sessions')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(4),
-      supabase
-        .from('mistakes')
-        .select('id', { count: 'exact', head: true })
-        .is('removed_at', null)
-        .eq('mastered', false),
-    ]);
+  useEffect(() => {
+    let alive = true;
 
-  const banks = (bankData ?? []) as Bank[];
-  const sessions = (sessionData ?? []) as PracticeSession[];
+    (async () => {
+      try {
+        const { supabase, user } = await getBrowserUser();
+        if (!user) {
+          window.location.assign(`${process.env.NEXT_PUBLIC_BASE_PATH || ''}/login/`);
+          return;
+        }
 
-  const countByBank = new Map<string, number>();
-  ((publishedRows ?? []) as Array<{ bank_id: string }>).forEach((row) => {
-    countByBank.set(row.bank_id, (countByBank.get(row.bank_id) ?? 0) + 1);
-  });
+        const profile = await ensureProfile(supabase, user.id, user.email);
 
-  const totalQuestions = Array.from(countByBank.values()).reduce((sum, value) => sum + value, 0);
+        const [bankRes, publishedRes, sessionRes, mistakeRes] = await Promise.all([
+          supabase.from('banks').select('*').order('created_at', { ascending: true }),
+          supabase.from('questions').select('bank_id').eq('status', 'published'),
+          supabase.from('practice_sessions').select('*').order('created_at', { ascending: false }).limit(4),
+          supabase
+            .from('mistakes')
+            .select('id', { count: 'exact', head: true })
+            .is('removed_at', null)
+            .eq('mastered', false),
+        ]);
+
+        const counts: Record<string, number> = {};
+        ((publishedRes.data ?? []) as Array<{ bank_id: string }>).forEach((row) => {
+          counts[row.bank_id] = (counts[row.bank_id] ?? 0) + 1;
+        });
+
+        const sessions = (sessionRes.data ?? []) as PracticeSession[];
+        if (!alive) return;
+
+        setData({
+          profile,
+          banks: (bankRes.data ?? []) as Bank[],
+          counts,
+          active: sessions.find((s) => s.status === 'in_progress') ?? null,
+          recent: sessions.filter((s) => s.status === 'submitted').slice(0, 3),
+          mistakes: mistakeRes.count ?? 0,
+        });
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : '加载失败');
+      }
+    })();
+
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  if (error) {
+    return (
+      <Card className="p-6 text-sm text-rose-600">
+        {error}
+        <div className="mt-2 text-xs text-slate-500">如果是环境变量缺失，请检查部署配置。</div>
+      </Card>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="flex min-h-[40vh] items-center justify-center text-sm text-slate-500">
+        <Spinner className="mr-2" /> 正在加载题库…
+      </div>
+    );
+  }
+
+  const { profile, banks, counts, active, recent, mistakes } = data;
+  const totalQuestions = Object.values(counts).reduce((sum, value) => sum + value, 0);
   const bankNameById = new Map(banks.map((bank) => [bank.id, bank.name]));
-  const activeSession = sessions.find((session) => session.status === 'in_progress');
-  const recent = sessions.filter((session) => session.status === 'submitted').slice(0, 3);
-
   const greeting = profile.display_name ? `${profile.display_name}，` : '';
 
   return (
@@ -50,7 +101,7 @@ export default async function HomePage() {
           <p className="mt-1 text-sm text-slate-500">
             {greeting}
             {totalQuestions > 0
-              ? `已入库 ${totalQuestions} 道题，错题 ${mistakeCount ?? 0} 道`
+              ? `已入库 ${totalQuestions} 道题，错题 ${mistakes} 道`
               : '先建一个题库，再上传复习资料'}
           </p>
         </div>
@@ -85,7 +136,7 @@ export default async function HomePage() {
           <Card className="flex h-full flex-col justify-between p-4 transition-colors hover:border-blue-200">
             <div className="flex items-center gap-2">
               <span className="text-2xl">🔖</span>
-              {mistakeCount ? <Badge tone="rose">{mistakeCount}</Badge> : null}
+              {mistakes ? <Badge tone="rose">{mistakes}</Badge> : null}
             </div>
             <div>
               <div className="mt-3 text-sm font-medium text-slate-900">错题本</div>
@@ -104,20 +155,20 @@ export default async function HomePage() {
         </Link>
       </div>
 
-      {activeSession ? (
+      {active ? (
         <Card className="flex items-center justify-between gap-3 border-blue-200 bg-blue-50/60 p-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-sm font-medium text-slate-900">
               <Badge tone="blue">未完成</Badge>
-              {bankNameById.get(activeSession.bank_id ?? '') ?? '混合题库'}
+              {bankNameById.get(active.bank_id ?? '') ?? '混合题库'}
             </div>
             <div className="mt-1 text-xs text-slate-600">
-              已答到第 {activeSession.cursor_index + 1} 题 / 共 {activeSession.total_count} 题 ·{' '}
-              {formatDateTime(activeSession.started_at)}
+              已答到第 {active.cursor_index + 1} 题 / 共 {active.total_count} 题 ·{' '}
+              {formatDateTime(active.started_at)}
             </div>
           </div>
           <Link
-            href={`/practice/${activeSession.id}`}
+            href={`/practice/run/?id=${active.id}`}
             className="flex min-h-touch shrink-0 items-center rounded-xl bg-blue-600 px-4 text-sm font-medium text-white"
           >
             继续
@@ -143,7 +194,7 @@ export default async function HomePage() {
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {banks.map((bank) => (
-              <Link key={bank.id} href={`/bank?bankId=${bank.id}`} className="block">
+              <Link key={bank.id} href={`/bank/?bankId=${bank.id}`} className="block">
                 <Card className="h-full p-4 transition-colors hover:border-blue-200">
                   <div className="flex items-start gap-3">
                     <span
@@ -158,7 +209,7 @@ export default async function HomePage() {
                     </div>
                   </div>
                   <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
-                    <span>{countByBank.get(bank.id) ?? 0} 道题</span>
+                    <span>{counts[bank.id] ?? 0} 道题</span>
                     <span className="text-blue-600">管理 →</span>
                   </div>
                 </Card>
@@ -181,7 +232,7 @@ export default async function HomePage() {
               const accuracy =
                 session.total_count > 0 ? Math.round((session.correct_count / session.total_count) * 100) : 0;
               return (
-                <Link key={session.id} href={`/practice/${session.id}/result`} className="block">
+                <Link key={session.id} href={`/practice/run/result/?id=${session.id}`} className="block">
                   <Card className="flex items-center justify-between gap-3 p-3.5">
                     <div className="min-w-0">
                       <div className="truncate text-sm font-medium text-slate-900">

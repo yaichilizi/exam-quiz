@@ -1,7 +1,5 @@
-'use server';
-
-import { revalidatePath } from 'next/cache';
-import { requireUser, type ServerSupabase } from '@/lib/auth';
+import { requireUserClient as requireUser } from '@/lib/client-auth';
+import type { SupabaseClient as ServerSupabase } from '@supabase/supabase-js';
 import { questionSchema } from '@/lib/validation';
 import { optionKey } from '@/lib/utils';
 import type { ActionResult } from '@/actions/types';
@@ -89,11 +87,7 @@ export async function updateQuestion(input: {
   if (error) return { ok: false, error: error.message };
 
   await syncOptions(supabase, user.id, input.id, data.options, data.answer);
-
-  revalidatePath('/bank');
-  revalidatePath('/upload');
-  revalidatePath('/');
-  return { ok: true };
+return { ok: true };
 }
 
 /** 手动录题：不依赖大模型，直接入库为已发布题目 */
@@ -149,11 +143,7 @@ export async function createManualQuestion(input: {
 
   const newId = (created as { id: string }).id;
   await syncOptions(supabase, user.id, newId, data.options, data.answer);
-
-  revalidatePath('/bank');
-  revalidatePath('/practice');
-  revalidatePath('/');
-  return { ok: true };
+return { ok: true };
 }
 
 export async function deleteQuestion(id: string): Promise<ActionResult> {
@@ -161,11 +151,6 @@ export async function deleteQuestion(id: string): Promise<ActionResult> {
 
   const { error } = await supabase.from('questions').update({ status: 'archived' }).eq('id', id);
   if (error) return { ok: false, error: error.message };
-
-  revalidatePath('/bank');
-  revalidatePath('/upload');
-  revalidatePath('/mistakes');
-  revalidatePath('/');
   return { ok: true };
 }
 
@@ -173,8 +158,7 @@ export async function restoreQuestion(id: string): Promise<ActionResult> {
   const { supabase } = await requireUser();
   const { error } = await supabase.from('questions').update({ status: 'published' }).eq('id', id);
   if (error) return { ok: false, error: error.message };
-  revalidatePath('/bank');
-  return { ok: true };
+return { ok: true };
 }
 
 /** 校对完成 → 入库；同时把空了的批次标记为 done */
@@ -204,11 +188,7 @@ export async function publishQuestions(input: { ids: string[] }): Promise<Action
       await supabase.from('upload_batches').update({ status: 'done', progress: 100 }).eq('id', batchId);
     }
   }
-
-  revalidatePath('/upload');
-  revalidatePath('/bank');
-  revalidatePath('/');
-  return { ok: true };
+return { ok: true };
 }
 
 /**
@@ -299,8 +279,5 @@ export async function mergeQuestions(input: { ids: string[] }): Promise<ActionRe
     .in('id', input.ids);
 
   if (archiveError) return { ok: false, error: archiveError.message };
-
-  revalidatePath('/upload');
-  revalidatePath('/bank');
   return { ok: true };
 }

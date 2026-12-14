@@ -1,51 +1,100 @@
+'use client';
+
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { notFound, redirect } from 'next/navigation';
-import { requireUser } from '@/lib/auth';
+import { useSearchParams } from 'next/navigation';
 import { SelfAssess } from '@/components/practice/SelfAssess';
-import { Badge, Card } from '@/components/ui';
+import { Badge, Card, Spinner } from '@/components/ui';
 import { QUESTION_TYPE_LABEL, cn, formatDateTime, formatDuration } from '@/lib/utils';
+import { getBrowserUser } from '@/lib/client-auth';
 import type { Bank, PracticeAnswer, PracticeSession, QuestionSnapshot, SessionQuestion } from '@/types/domain';
 
-export const dynamic = 'force-dynamic';
+interface ResultData {
+  session: PracticeSession;
+  sqs: SessionQuestion[];
+  answers: PracticeAnswer[];
+  bankName: string;
+}
 
-export default async function ResultPage({ params }: { params: { sessionId: string } }) {
-  const { supabase } = await requireUser();
+export default function ResultPage() {
+  const searchParams = useSearchParams();
+  const sessionId = searchParams.get('id') ?? '';
+  const [data, setData] = useState<ResultData | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const { data: sessionData } = await supabase
-    .from('practice_sessions')
-    .select('*')
-    .eq('id', params.sessionId)
-    .maybeSingle();
+  useEffect(() => {
+    let alive = true;
 
-  const session = (sessionData ?? null) as PracticeSession | null;
-  if (!session) notFound();
-  if (session.status === 'in_progress') redirect(`/practice/${session.id}`);
+    (async () => {
+      try {
+        if (!sessionId) {
+          setError('缺少测试 id');
+          return;
+        }
 
-  const [{ data: sqData }, { data: answerData }, { data: bankData }] = await Promise.all([
-    supabase
-      .from('practice_session_questions')
-      .select('*')
-      .eq('session_id', session.id)
-      .order('position', { ascending: true }),
-    supabase.from('practice_answers').select('*').eq('session_id', session.id),
-    session.bank_id
-      ? supabase.from('banks').select('id, name').eq('id', session.bank_id).maybeSingle()
-      : Promise.resolve({ data: null }),
-  ]);
+        const { supabase, user } = await getBrowserUser();
+        if (!user) {
+          window.location.assign(`${process.env.NEXT_PUBLIC_BASE_PATH || ''}/login/`);
+          return;
+        }
 
-  const sqs = (sqData ?? []) as SessionQuestion[];
-  const answerMap = new Map<string, PracticeAnswer>(
-    ((answerData ?? []) as PracticeAnswer[]).map((answer) => [answer.question_id, answer])
-  );
-  const bankName = ((bankData ?? null) as Bank | null)?.name ?? '混合题库';
+        const { data: sessionData } = await supabase
+          .from('practice_sessions')
+          .select('*')
+          .eq('id', sessionId)
+          .maybeSingle();
 
+        const session = (sessionData ?? null) as PracticeSession | null;
+        if (!session) {
+          setError('这场测试不存在');
+          return;
+        }
+
+        const [{ data: sqData }, { data: answerData }, { data: bankData }] = await Promise.all([
+          supabase
+            .from('practice_session_questions')
+            .select('*')
+            .eq('session_id', session.id)
+            .order('position', { ascending: true }),
+          supabase.from('practice_answers').select('*').eq('session_id', session.id),
+          session.bank_id
+            ? supabase.from('banks').select('id, name').eq('id', session.bank_id).maybeSingle()
+            : Promise.resolve({ data: null }),
+        ]);
+
+        if (!alive) return;
+        setData({
+          session,
+          sqs: (sqData ?? []) as SessionQuestion[],
+          answers: (answerData ?? []) as PracticeAnswer[],
+          bankName: ((bankData ?? null) as Bank | null)?.name ?? '混合题库',
+        });
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : '加载失败');
+      }
+    })();
+
+    return () => {
+      alive = false;
+    };
+  }, [sessionId]);
+
+  if (error) return <Card className="p-6 text-sm text-rose-600">{error}</Card>;
+
+  if (!data) {
+    return (
+      <div className="flex min-h-[60vh] items-center justify-center text-sm text-slate-500">
+        <Spinner className="mr-2" /> 正在加载报告…
+      </div>
+    );
+  }
+
+  const { session, sqs, answers, bankName } = data;
+  const answerMap = new Map<string, PracticeAnswer>(answers.map((answer) => [answer.question_id, answer]));
   const total = sqs.length;
   const accuracy = total > 0 ? Math.round((session.correct_count / total) * 100) : 0;
 
-  const wrongQuestions = sqs.filter((sq) => {
-    const answer = answerMap.get(sq.question_id);
-    return answer?.is_correct === false;
-  });
+  const wrongQuestions = sqs.filter((sq) => answerMap.get(sq.question_id)?.is_correct === false);
 
   return (
     <div className="space-y-4">
