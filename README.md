@@ -2,7 +2,37 @@
 
 上传截图 / Word / PDF → 自动识别题目 → 校对入库 → 手机、平板、电脑组卷刷题，错题本自动同步。
 
-技术栈：**Next.js 14（App Router）+ TypeScript + Tailwind CSS + Supabase（Postgres / Auth / Storage）+ 火山方舟（豆包视觉 / 豆包文本）**。
+技术栈：**Next.js 14（App Router）+ TypeScript + Tailwind CSS + Supabase（Postgres / Auth / Storage）+ 火山方舟（豆包视觉 / 豆包文本）**。当前是**纯前端静态站**，构建产物直接发布到 GitHub Pages，不需要任何服务器。
+
+---
+
+## 0. 现在就能用的线上地址（无需装环境）
+
+- 应用：**https://yaichilizi.github.io/exam-quiz/**
+- 代码仓库：https://github.com/yaichilizi/exam-quiz
+- 后端（数据库 / 登录 / 文件存储）：Supabase 云项目（免费额度）
+
+手机、平板、电脑都直接打开上面的应用地址，同一个账号登录即可看到同一份题库和错题本，**不依赖任何一台电脑开机**。
+
+### 0.1 首次使用必须做的一件事：填 AI Key
+
+纯前端没有服务器，所以模型 Key 不能放在代码里（否则任何人打开网页都能偷走）。做法是让它只存在你自己的设备里：
+
+1. 打开应用 → 底部「我的」→ **AI 识别设置**
+2. 填入你自己的火山方舟 `API Key`、**视觉模型 ID**（识别图片/截图用）、**文本模型 ID**（拆 Word/PDF 用）
+3. 点「保存到本机」
+
+Key 存在浏览器的 localStorage，不上传服务器、不进仓库。换一台设备登录时，再填一次即可。不填 Key 也能正常刷题、组卷、看错题，只是「上传资料自动识题」会提示未配置。
+
+### 0.2 静态版的边界（和早期服务端版的区别）
+
+| 能力 | 静态版 |
+|---|---|
+| 登录 / 多端同步 / 题库 / 组卷 / 答题 / 交卷报告 / 错题本 / 导出 | 全部保留 |
+| 图片、扫描截图 → 结构化题目 | 保留（浏览器直连方舟视觉模型，Key 在本地） |
+| docx / 带文字层 PDF → 结构化题目 | 保留（浏览器端 mammoth / pdfjs 提取正文） |
+| 扫描版 PDF（无文字层） | 不支持，直接截图上传即可 |
+| 考试模式防作弊 | 仅界面层隐藏答案，纯前端无法阻止技术用户看请求；单人复习场景可接受 |
 
 ---
 
@@ -241,3 +271,20 @@ Supabase → Authentication → Providers → Email → 关掉 Confirm email；�
 
 **完全不想碰大模型也能开工**：题库页点「+ 手动录题」，自己敲题干/选项/答案就能建题，然后把组卷、答题、交卷报告、错题本这条主链全部跑一遍（这些功能跟模型无关）。等 Key 到手再上传资料批量生成。
 
+
+---
+
+## 9. 改完代码后怎么重新发布（GitHub Pages）
+
+```powershell
+# 1) 按子路径构建（仓库页地址是 /exam-quiz，必须带这个前缀）
+$env:NEXT_PUBLIC_BASE_PATH='/exam-quiz'; npm run build
+
+# 2) 把 out/ 推到 gh-pages 分支；-t 必须带，否则 .nojekyll 不会上传
+npx gh-pages -d out -t -b gh-pages -m "deploy"
+
+# 3) 手动触发一次 Pages 构建（推送不会自动触发）
+gh api -X POST /repos/yaichilizi/exam-quiz/pages/builds
+```
+
+> 为什么要 `.nojekyll`：GitHub Pages 默认跑 Jekyll，会把 `_next` 这种下划线开头的目录整个忽略，结果就是页面白屏、控制台一堆 404。带上 `-t` 上传 `.nojekyll` 后才会按普通静态站点发布。
